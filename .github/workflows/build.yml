@@ -1,0 +1,369 @@
+name: Build ZWRT Firmware
+
+# 触发方式
+#   1. Actions 页面手动 Run workflow（推荐，可指定 commit / 机型）
+#   2. 每天定时检查上游，有新提交才编译
+# 故意不挂 push 触发：改一行 workflow 就烧 3 小时 runner 不划算。
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: '上游 ref：分支名 / tag / commit（留空=master）'
+        required: false
+        default: ''
+      devices:
+        description: '机型，空格分隔（留空=star_sg350h）'
+        required: false
+        default: ''
+      force:
+        description: '忽略“已构建过”检查，强制编译'
+        type: boolean
+        default: false
+  schedule:
+    - cron: '0 18 * * *'   # 02:00 北京时间
+    - cron: '0 10 * * *'   # 18:00 北京时间
+
+permissions:
+  contents: write
+
+concurrency:
+  group: zwrt-build-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  UPSTREAM: https://github.com/fxfall/ZWRT.git
+  DEFAULT_REF: master
+  # 你的设备是 STAR SG350H / ZX279133
+  # 可选：zte_zxslc-sr1010 zte_zxslc-sr1010-max zte_g7615 zte_g7615v2
+  #       zte_f7005mv3 zte_f7015uv3b zte_f7615uv3b cmdc_hx5-9salite
+  #       skyworth_sk-d849n-cu skyworth_sk-d840n
+  DEFAULT_DEVICES: 'star_sg350h'
+
+jobs:
+  # ---------- 1. 解析上游版本 ----------
+  prepare:
+    name: Resolve upstream
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      sha: ${{ steps.up.outputs.sha }}
+      short: ${{ steps.up.outputs.short }}
+      tag: ${{ steps.up.outputs.tag }}
+      matrix: ${{ steps.dev.outputs.matrix }}
+      devices: ${{ steps.dev.outputs.devices }}
+      need_build: ${{ steps.probe.outputs.need_build }}
+    steps:
+      - name: Resolve ref to commit
+        id: up
+        env:
+          REF_IN: ${{ github.event.inputs.ref }}
+        run: |
+          set -euo pipefail
+          REF="${REF_IN:-${DEFAULT_REF}}"
+          echo "输入 ref: ${REF}"
+          if printf '%s' "$REF" | grep -qE '^[0-9a-f]{7,40}$'; then
+            SHA="$REF"
+            echo "按 commit 处理（可能是短 SHA，clone 后展开）"
+          else
+            SHA=$(git ls-remote "$UPSTREAM" "$REF" | awk '{print $1}' | head -1)
+            if [ -z "$SHA" ]; then
+              echo "ERROR: 无法解析 ref '$REF'"
+              echo "提示：分支名/tag 直接写；commit 至少 7 位十六进制"
+              exit 1
+            fi
+          fi
+          SHORT="${SHA:0:8}"
+          echo "sha=$SHA" >> "$GITHUB_OUTPUT"
+          echo "short=$SHORT" >> "$GITHUB_OUTPUT"
+          echo "tag=zwrt-$SHORT" >> "$GITHUB_OUTPUT"
+          {
+            echo "### 目标版本"
+            echo ""
+            echo "- 解析结果：\`$SHA\`"
+            echo "- 短号：\`$SHORT\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Skip if this build already exists
+        id: probe
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ steps.up.outputs.tag }}
+          FORCE: ${{ github.event.inputs.force }}
+        run: |
+          set -euo pipefail
+          if [ "${FORCE:-false}" = "true" ]; then
+            echo "强制编译，跳过已存在检查"
+            echo "need_build=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "Release $TAG 已存在，跳过编译"
+            echo "need_build=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "Release $TAG 不存在，开始编译"
+            echo "need_build=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Resolve device list
+        id: dev
+        env:
+          IN: ${{ github.event.inputs.devices }}
+        run: |
+          set -euo pipefail
+          LIST="${IN:-}"
+          [ -n "$LIST" ] || LIST="$DEFAULT_DEVICES"
+          # 空格分隔的机型转成 JSON 数组，供 matrix 消费
+          JSON=$(printf '%s' "$LIST" | tr -s ' ' '\n' | grep -v '^$' \
+                 | sed 's/.*/"&"/' | paste -sd, -)
+          echo "devices=$LIST" >> "$GITHUB_OUTPUT"
+          echo "matrix=[${JSON}]" >> "$GITHUB_OUTPUT"
+          echo "机型列表: [$JSON]"
+
+  # ---------- 2. 按机型编译 ----------
+  build:
+    name: Build ${{ matrix.device }}
+    needs: prepare
+    if: needs.prepare.outputs.need_build == 'true'
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        device: ${{ fromJSON(needs.prepare.outputs.matrix) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+
+    steps:
+      - name: Checkout build config
+        uses: actions/checkout@v4
+        with:
+          path: build-config
+
+      - name: Free disk space
+        uses: jlumbroso/free-disk-space@v1.3.1
+        with:
+          tool-cache: false
+          android: true
+          dotnet: true
+          haskell: true
+          large-packages: false
+          docker-images: true
+          swap-storage: false
+
+      - name: Install build dependencies
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq \
+            ack antlr3 asciidoc autoconf automake autopoint binutils bison build-essential \
+            bzip2 ccache clang cmake cpio curl device-tree-compiler ecj fastjar flex gawk \
+            gettext gcc-multilib g++-multilib git gnutls-dev gperf haveged help2man intltool \
+            lib32gcc-s1 libc6-dev-i386 libelf-dev libglib2.0-dev libgmp3-dev libltdl-dev \
+            libmpc-dev libmpfr-dev libncurses-dev libpython3-dev libreadline-dev libssl-dev \
+            libtool libyaml-dev libz-dev lld llvm lrzsz mkisofs msmtp nano ninja-build p7zip \
+            p7zip-full patch pkgconf python3 python3-pip python3-ply python3-docutils \
+            python3-pyelftools qemu-utils re2c rsync scons squashfs-tools subversion swig \
+            texinfo uglifyjs upx-ucl unzip vim wget xmlto xxd zlib1g-dev zstd >/dev/null
+
+      - name: Clone ZWRT
+        env:
+          SHA: ${{ needs.prepare.outputs.sha }}
+        run: |
+          set -euo pipefail
+          git clone --filter=blob:none "$UPSTREAM" zwrt
+          cd zwrt
+          if ! git checkout "$SHA" 2>/dev/null; then
+            echo "按 SHA 直接 checkout 失败，尝试拉取该提交"
+            git fetch --depth=1 origin "$SHA"
+            git checkout FETCH_HEAD
+          fi
+          echo "编译提交: $(git rev-parse HEAD)"
+          git log -1 --format='%h %ad %s' --date=iso | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Update and install feeds
+        working-directory: zwrt
+        run: |
+          set -euo pipefail
+          ./scripts/feeds update -a
+          ./scripts/feeds install -a
+
+      # tools/llvm-bpf 源码编译要几小时且容易 OOM。
+      # 装官方预编译包后，toolchain 会识别 HAS_PREBUILT_LLVM_TOOLCHAIN，跳过源码编译。
+      - name: Preinstall llvm-bpf
+        working-directory: zwrt
+        run: |
+          set -euo pipefail
+          VER=$(grep -oP '(?<=^PKG_VERSION:=).*' tools/llvm-bpf/Makefile | head -1)
+          echo "llvm-bpf 版本: $VER"
+          [ -n "$VER" ] || { echo "无法确定版本，跳过"; exit 0; }
+
+          for REL in 25.12.2 25.12.1 25.12; do
+            URL="https://downloads.immortalwrt.org/releases/${REL}/targets/mediatek/filogic/llvm-bpf-${VER}.Linux-x86_64.tar.zst"
+            echo "尝试: $URL"
+            if curl -fsSL --retry 2 --connect-timeout 25 -o /tmp/llvm.tar.zst "$URL"; then
+              mkdir -p staging_dir/host
+              tar --zstd -xf /tmp/llvm.tar.zst -C staging_dir/host/
+              if [ -d staging_dir/host/llvm-bpf/bin ] && [ -f staging_dir/host/llvm-bpf/.llvm-version ]; then
+                echo "预编译 llvm-bpf 就位: $(cat staging_dir/host/llvm-bpf/.llvm-version)"
+                exit 0
+              fi
+              echo "解压后结构不符，试下一个版本"
+            fi
+          done
+          echo "警告：预编译包不可达，将回退源码编译（很慢，可能超时）"
+
+      - name: Configure target device
+        working-directory: zwrt
+        env:
+          DEVICE: ${{ matrix.device }}
+        run: |
+          set -euo pipefail
+          case "$DEVICE" in
+            star_sg350h|zte_zxslc-sr1010|zte_zxslc-sr1010-max|zte_g7615|zte_g7615v2|zte_f7005mv3|zte_f7015uv3b|zte_f7615uv3b|cmdc_hx5-9salite|skyworth_sk-d849n-cu|skyworth_sk-d840n)
+              ;;
+            *)
+              echo "ERROR: 未知机型 $DEVICE"
+              echo "可用机型见 README"
+              exit 1
+              ;;
+          esac
+
+          {
+            echo "CONFIG_TARGET_zte=y"
+            echo "CONFIG_TARGET_zte_zx279133=y"
+            echo "CONFIG_TARGET_zte_zx279133_DEVICE_${DEVICE}=y"
+          } > .config
+
+          # 合并 configs/<device>.config 里的自定义选项（可不存在）
+          CFG="$GITHUB_WORKSPACE/build-config/configs/${DEVICE}.config"
+          if [ -f "$CFG" ]; then
+            echo "合并自定义配置: $CFG"
+            cat "$CFG" >> .config
+          else
+            echo "未提供 $CFG，使用上游默认配置"
+          fi
+
+          make defconfig
+
+          # 注意：不要开 CONFIG_TARGET_MULTI_PROFILE，
+          # 开了之后机型符号会全部变成 is not set，defconfig 仍返回 0。
+          grep -qE "^CONFIG_TARGET_zte_zx279133_DEVICE_${DEVICE}=y" .config \
+            || { echo "ERROR: ${DEVICE} 未被选中"; grep "DEVICE_" .config | head; exit 1; }
+          grep -E "^CONFIG_TARGET_(BOARD|SUBTARGET|PROFILE)=" .config || true
+          echo "OK: 目标机型已就绪"
+
+      - name: Prepare ccache
+        run: |
+          mkdir -p "$HOME/.ccache"
+          echo "CCACHE_DIR=$HOME/.ccache" >> "$GITHUB_ENV"
+          ccache --max-size=2G || true
+
+      - name: Restore ccache
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/.ccache
+          key: ccache-${{ matrix.device }}-${{ needs.prepare.outputs.short }}
+          restore-keys: |
+            ccache-${{ matrix.device }}-
+
+      - name: Download source packages
+        working-directory: zwrt
+        run: |
+          set -uo pipefail
+          make download -j8 || make download -j4 || make download -j1 V=s
+
+      - name: Compile
+        working-directory: zwrt
+        run: |
+          set -euo pipefail
+          export CCACHE_DIR=$HOME/.ccache
+          export CCACHE_COMPILERCHECK=content
+          ccache --max-size=2G || true
+          make -j"$(nproc)" || make -j1 V=s
+
+      - name: Collect artifacts
+        working-directory: zwrt
+        env:
+          DEVICE: ${{ matrix.device }}
+          SHORT: ${{ needs.prepare.outputs.short }}
+          SHA: ${{ needs.prepare.outputs.sha }}
+        run: |
+          set -euo pipefail
+          OUT="$GITHUB_WORKSPACE/out"
+          mkdir -p "$OUT"
+          SRC=bin/targets/zte/zx279133
+          ls -lh "$SRC" || { echo "ERROR: 产物目录不存在"; exit 1; }
+
+          shopt -s nullglob
+          found=0
+          for f in "$SRC"/*"$DEVICE"*.bin "$SRC"/*"$DEVICE"*.itb "$SRC"/*"$DEVICE"*.manifest; do
+            cp -f "$f" "$OUT/"; found=1
+          done
+          [ -f "$SRC/sha256sums" ] && cp -f "$SRC/sha256sums" "$OUT/sha256sums.txt"
+          [ -f "$SRC/version.buildinfo" ] && cp -f "$SRC/version.buildinfo" "$OUT/"
+
+          if [ "$found" -eq 0 ]; then
+            echo "ERROR: 没有匹配到 $DEVICE 的产物"
+            ls -1 "$SRC"
+            exit 1
+          fi
+
+          # 写入构建信息，方便日后核对
+          {
+            echo "upstream_commit=${SHA}"
+            echo "upstream_short=${SHORT}"
+            echo "device=${DEVICE}"
+            echo "built_at=$(date -u '+%Y-%m-%dT%H:%M:%SZ')"
+          } > "$OUT/BUILD-INFO.txt"
+
+          echo "=== 产物 ==="
+          ls -lh "$OUT"
+
+      - name: Save ccache
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: ~/.ccache
+          key: ccache-${{ matrix.device }}-${{ needs.prepare.outputs.short }}
+
+      - name: Upload artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.device }}-${{ needs.prepare.outputs.short }}
+          path: ${{ github.workspace }}/out/*
+          if-no-files-found: error
+          retention-days: 90
+
+  # ---------- 3. 发布 Release ----------
+  release:
+    name: Publish release
+    needs: [prepare, build]
+    if: needs.prepare.outputs.need_build == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download all artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          pattern: '*-${{ needs.prepare.outputs.short }}'
+          merge-multiple: true
+
+      - name: Show what we got
+        run: ls -lhR artifacts
+
+      - name: Create release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ needs.prepare.outputs.tag }}
+          name: ZWRT ${{ needs.prepare.outputs.short }}
+          body: |
+            跟随上游 [fxfall/ZWRT](https://github.com/fxfall/ZWRT) 构建。
+
+            - 上游提交：`${{ needs.prepare.outputs.sha }}`
+            - 机型：`${{ needs.prepare.outputs.devices }}`
+            - 产物来自 `bin/targets/zte/zx279133/`
+
+            刷机前请核对 `sha256sums.txt`。
+          files: artifacts/*
+          draft: false
+          prerelease: false
+          fail_on_unmatched_files: false
