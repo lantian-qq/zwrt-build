@@ -1,6 +1,6 @@
 # zwrt-build
 
-用 GitHub Actions 编译 [fxfall/ZWRT](https://github.com/fxfall/ZWRT) 固件（STAR SG350H / ZX279133）。
+用 GitHub Actions 编译 [fxfall/ZWRT](https://github.com/fxfall/ZWRT) 固件（STAR SG350H / ZX279133），默认跟踪上游 `next` 分支。
 
 本仓库**不含源码**，只放工作流和配置；每次编译都从上游拉取指定提交，编完发布 Release。
 
@@ -27,7 +27,7 @@ Actions → 左侧 `Build ZWRT Firmware` → 右侧 **Run workflow**：
 
 | 输入 | 填什么 |
 |---|---|
-| `ref` | 留空 = 上游 master（已包含 #90 的修复 `292fdf7e3e`）；也可填分支/tag/commit |
+| `ref` | 留空 = 上游 `next` 分支（已包含 #90 的修复 `292fdf7e3e`）；也可填分支/tag/commit |
 | `devices` | 留空 = `star_sg350h`；多机型用空格分隔 |
 | `force` | 同版本已构建过时，勾上才会重编 |
 
@@ -79,6 +79,6 @@ sha256sum -c sha256sums.txt
 ## 六、和崩溃问题的关系
 
 上游 `292fdf7e3e` 修的是 `zx279133_pon_hw_init()` 运行期整机挂死（[#90](https://github.com/fxfall/ZWRT/issues/90)）。
-用默认 `ref` 编出来的固件就包含这个修复，刷入后可以观察 `/etc/boot-history.log` 里的重启记录有没有停止增长。
+`next` 分支已包含这个修复，用默认 `ref` 编出来的固件就带有它，刷入后可以观察 `/etc/boot-history.log` 里的重启记录有没有停止增长。
 
 如果刷了带修复的固件后仍按 2 小时节拍重启，那说明触发源不是 `hw_init`，需要继续查 IPTV DHCP renew 那条链路。

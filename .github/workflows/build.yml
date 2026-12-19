@@ -8,7 +8,7 @@ on:
   workflow_dispatch:
     inputs:
       ref:
-        description: '上游 ref：分支名 / tag / commit（留空=master）'
+        description: '上游 ref：分支名 / tag / commit（留空=next）'
         required: false
         default: ''
       devices:
@@ -32,7 +32,7 @@ concurrency:
 
 env:
   UPSTREAM: https://github.com/fxfall/ZWRT.git
-  DEFAULT_REF: master
+  DEFAULT_REF: next
   # 你的设备是 STAR SG350H / ZX279133
   # 可选：zte_zxslc-sr1010 zte_zxslc-sr1010-max zte_g7615 zte_g7615v2
   #       zte_f7005mv3 zte_f7015uv3b zte_f7615uv3b cmdc_hx5-9salite
