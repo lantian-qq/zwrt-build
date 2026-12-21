@@ -12,7 +12,24 @@ on:
         required: false
         default: ''
       devices:
-        description: '机型，空格分隔（留空=star_sg350h；可选 star_sg350h zte_g7615 zte_zxslc-sr1010 等）'
+        description: '主机型（下拉单选）'
+        type: choice
+        default: 'star_sg350h'
+        options:
+          - 'star_sg350h'
+          - 'zte_g7615'
+          - 'zte_zxslc-sr1010'
+          - 'zte_zxslc-sr1010-max'
+          - 'zte_g7615v2'
+          - 'zte_f7005mv3'
+          - 'zte_f7015uv3b'
+          - 'zte_f7615uv3b'
+          - 'cmdc_hx5-9salite'
+          - 'skyworth_sk-d849n-cu'
+          - 'skyworth_sk-d840n'
+      extra_devices:
+        description: '额外机型（可选，可填多个；空格或逗号分隔，与下拉所选叠加去重）'
+        type: string
         required: false
         default: ''
       force:
@@ -87,7 +104,7 @@ jobs:
       - name: Resolve device list
         id: dev
         env:
-          IN: ${{ github.event.inputs.devices }}
+          IN: ${{ github.event.inputs.devices }} ${{ github.event.inputs.extra_devices }}
           SCHEDULE_LIST: ${{ vars.SCHEDULE_DEVICES }}
           EVENT: ${{ github.event_name }}
         run: |

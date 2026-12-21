@@ -45,10 +45,13 @@ Actions → 左侧 `Build ZWRT Firmware` → 右侧 **Run workflow**：
 | 输入 | 填什么 |
 |---|---|
 | `ref` | 留空 = 上游 `next` 分支（已包含 #90 的修复 `292fdf7e3e`）；也可填分支/tag/commit |
-| `devices` | 留空 = `star_sg350h`；多机型用空格分隔，例如 `star_sg350h zte_g7615 zte_zxslc-sr1010` |
+| `devices` | 下拉选择主机型，默认 `star_sg350h`（含三款主力机型和其他上游机型） |
+| `extra_devices` | 可选，额外机型；允许多个，用空格或逗号分隔，与下拉所选叠加并去重 |
 | `force` | 同版本已构建过时，勾上才会重编 |
 
 **想锁定某个具体修复**，填 commit 短号即可，例如 `292fdf7e3e`。工作流会校验该提交存在，不存在会直接报错退出。
+
+> GitHub Actions 的 `workflow_dispatch` 下拉框不支持多选，所以多机型这样选：下拉选主机型（必选一款），在 `extra_devices` 输入框里填其余机型。只想编 G7615 和 SR1010 时，下拉选 `zte_g7615`，`extra_devices` 填 `zte_zxslc-sr1010`；三款全编则下拉选 `star_sg350h`，`extra_devices` 填 `zte_g7615 zte_zxslc-sr1010`。
 
 ### 定时任务按机型选择开启
 
