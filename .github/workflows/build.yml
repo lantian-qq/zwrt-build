@@ -2,7 +2,7 @@ name: Build ZWRT Firmware
 
 # 触发方式
 #   1. Actions 页面手动 Run workflow（推荐，可指定 commit / 机型）
-#   2. 每天定时检查上游，有新提交才编译
+#   2. 每天定时检查上游，有新提交才编译；定时机型由仓库变量 SCHEDULE_DEVICES 控制（见 README）
 # 故意不挂 push 触发：改一行 workflow 就烧 3 小时 runner 不划算。
 on:
   workflow_dispatch:
@@ -12,7 +12,7 @@ on:
         required: false
         default: ''
       devices:
-        description: '机型，空格分隔（留空=star_sg350h）'
+        description: '机型，空格分隔（留空=star_sg350h；可选 star_sg350h zte_g7615 zte_zxslc-sr1010 等）'
         required: false
         default: ''
       force:
@@ -33,11 +33,12 @@ concurrency:
 env:
   UPSTREAM: https://github.com/fxfall/ZWRT.git
   DEFAULT_REF: next
-  # 你的设备是 STAR SG350H / ZX279133
-  # 可选：zte_zxslc-sr1010 zte_zxslc-sr1010-max zte_g7615 zte_g7615v2
-  #       zte_f7005mv3 zte_f7015uv3b zte_f7615uv3b cmdc_hx5-9salite
-  #       skyworth_sk-d849n-cu skyworth_sk-d840n
+  # 手动触发留空时只编这个机型；定时任务由仓库变量 SCHEDULE_DEVICES 选择要开启的机型
+  # 常用：star_sg350h（STAR SG350H）、zte_g7615（G7615 V1，含电信版 CT）、
+  #       zte_zxslc-sr1010（ZXSLC SR1010）
   DEFAULT_DEVICES: 'star_sg350h'
+  # 允许的机型，与上游 target/linux/zte/image 下的 Device/ 名保持一致
+  ALLOWED_DEVICES: 'star_sg350h zte_g7615 zte_zxslc-sr1010 zte_zxslc-sr1010-max zte_g7615v2 zte_f7005mv3 zte_f7015uv3b zte_f7615uv3b cmdc_hx5-9salite skyworth_sk-d849n-cu skyworth_sk-d840n'
 
 jobs:
   # ---------- 1. 解析上游版本 ----------
@@ -83,12 +84,49 @@ jobs:
             echo "- 短号：\`$SHORT\`"
           } >> "$GITHUB_STEP_SUMMARY"
 
+      - name: Resolve device list
+        id: dev
+        env:
+          IN: ${{ github.event.inputs.devices }}
+          SCHEDULE_LIST: ${{ vars.SCHEDULE_DEVICES }}
+          EVENT: ${{ github.event_name }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT" = "schedule" ]; then
+            # 定时触发只编仓库变量 SCHEDULE_DEVICES 里列出的机型；
+            # 未设置变量时沿用 DEFAULT_DEVICES（只编 star_sg350h），不会自动全开。
+            LIST="$SCHEDULE_LIST"
+            [ -n "$(printf '%s' "$LIST" | tr -d ' ,')" ] || LIST="$DEFAULT_DEVICES"
+          else
+            LIST="${IN:-}"
+            [ -n "$(printf '%s' "$LIST" | tr -d ' ,')" ] || LIST="$DEFAULT_DEVICES"
+          fi
+          # 空格/逗号分隔都接受，去重
+          LIST=$(printf '%s' "$LIST" | tr ', ' '\n\n' | sed '/^$/d' | awk '!seen[$0]++' | paste -sd' ' -)
+          [ -n "$LIST" ] || { echo "ERROR: 机型列表为空"; exit 1; }
+          for d in $LIST; do
+            case " ${ALLOWED_DEVICES} " in
+              *" ${d} "*) ;;
+              *)
+                echo "ERROR: 未知机型 ${d}"
+                echo "可用机型: ${ALLOWED_DEVICES}"
+                exit 1
+                ;;
+            esac
+          done
+          # 空格分隔的机型转成 JSON 数组，供 matrix 消费
+          JSON=$(printf '%s\n' $LIST | sed 's/.*/"&"/' | paste -sd, -)
+          echo "devices=$LIST" >> "$GITHUB_OUTPUT"
+          echo "matrix=[${JSON}]" >> "$GITHUB_OUTPUT"
+          echo "机型列表: ${LIST}"
+
       - name: Skip if this build already exists
         id: probe
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ steps.up.outputs.tag }}
           FORCE: ${{ github.event.inputs.force }}
+          DEVICES: ${{ steps.dev.outputs.devices }}
         run: |
           set -euo pipefail
           if [ "${FORCE:-false}" = "true" ]; then
@@ -96,28 +134,24 @@ jobs:
             echo "need_build=true" >> "$GITHUB_OUTPUT"
             exit 0
           fi
-          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            echo "Release $TAG 已存在，跳过编译"
-            echo "need_build=false" >> "$GITHUB_OUTPUT"
-          else
+          ASSETS=$(mktemp)
+          if ! gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name' > "$ASSETS" 2>/dev/null; then
             echo "Release $TAG 不存在，开始编译"
             echo "need_build=true" >> "$GITHUB_OUTPUT"
+            exit 0
           fi
-
-      - name: Resolve device list
-        id: dev
-        env:
-          IN: ${{ github.event.inputs.devices }}
-        run: |
-          set -euo pipefail
-          LIST="${IN:-}"
-          [ -n "$LIST" ] || LIST="$DEFAULT_DEVICES"
-          # 空格分隔的机型转成 JSON 数组，供 matrix 消费
-          JSON=$(printf '%s' "$LIST" | tr -s ' ' '\n' | grep -v '^$' \
-                 | sed 's/.*/"&"/' | paste -sd, -)
-          echo "devices=$LIST" >> "$GITHUB_OUTPUT"
-          echo "matrix=[${JSON}]" >> "$GITHUB_OUTPUT"
-          echo "机型列表: [$JSON]"
+          # 按机型核对产物：release 存在但缺所选机型时仍要补编
+          MISSING=""
+          for d in $DEVICES; do
+            grep -q -- "$d" "$ASSETS" || MISSING="${MISSING} ${d}"
+          done
+          if [ -z "$MISSING" ]; then
+            echo "Release $TAG 已包含所选机型 [${DEVICES}] 的产物，跳过编译"
+            echo "need_build=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "Release $TAG 缺少机型产物:${MISSING}，继续编译"
+            echo "need_build=true" >> "$GITHUB_OUTPUT"
+          fi
 
   # ---------- 2. 按机型编译 ----------
   build:
@@ -217,12 +251,11 @@ jobs:
           DEVICE: ${{ matrix.device }}
         run: |
           set -euo pipefail
-          case "$DEVICE" in
-            star_sg350h|zte_zxslc-sr1010|zte_zxslc-sr1010-max|zte_g7615|zte_g7615v2|zte_f7005mv3|zte_f7015uv3b|zte_f7615uv3b|cmdc_hx5-9salite|skyworth_sk-d849n-cu|skyworth_sk-d840n)
-              ;;
+          case " ${ALLOWED_DEVICES} " in
+            *" ${DEVICE} "*) ;;
             *)
               echo "ERROR: 未知机型 $DEVICE"
-              echo "可用机型见 README"
+              echo "可用机型: ${ALLOWED_DEVICES}"
               exit 1
               ;;
           esac
@@ -248,8 +281,13 @@ jobs:
           # 开了之后机型符号会全部变成 is not set，defconfig 仍返回 0。
           grep -qE "^CONFIG_TARGET_zte_zx279133_DEVICE_${DEVICE}=y" .config \
             || { echo "ERROR: ${DEVICE} 未被选中"; grep "DEVICE_" .config | head; exit 1; }
+          # 所有机型都不得编入 luci-app-lxc（配置里已显式 not set，这里再做兜底断言）
+          if grep -qE '^CONFIG_PACKAGE_luci-app-lxc(=y|=m)' .config; then
+            echo "ERROR: luci-app-lxc 不应编入任何机型"
+            exit 1
+          fi
           grep -E "^CONFIG_TARGET_(BOARD|SUBTARGET|PROFILE)=" .config || true
-          echo "OK: 目标机型已就绪"
+          echo "OK: 目标机型已就绪（已排除 luci-app-lxc）"
 
       - name: Prepare ccache
         run: |
@@ -298,8 +336,8 @@ jobs:
           for f in "$SRC"/*"$DEVICE"*.bin "$SRC"/*"$DEVICE"*.itb "$SRC"/*"$DEVICE"*.manifest; do
             cp -f "$f" "$OUT/"; found=1
           done
-          [ -f "$SRC/sha256sums" ] && cp -f "$SRC/sha256sums" "$OUT/sha256sums.txt"
-          [ -f "$SRC/version.buildinfo" ] && cp -f "$SRC/version.buildinfo" "$OUT/"
+          [ -f "$SRC/sha256sums" ] && cp -f "$SRC/sha256sums" "$OUT/${DEVICE}-sha256sums.txt"
+          [ -f "$SRC/version.buildinfo" ] && cp -f "$SRC/version.buildinfo" "$OUT/${DEVICE}-version.buildinfo"
 
           if [ "$found" -eq 0 ]; then
             echo "ERROR: 没有匹配到 $DEVICE 的产物"
@@ -313,7 +351,7 @@ jobs:
             echo "upstream_short=${SHORT}"
             echo "device=${DEVICE}"
             echo "built_at=$(date -u '+%Y-%m-%dT%H:%M:%SZ')"
-          } > "$OUT/BUILD-INFO.txt"
+          } > "$OUT/${DEVICE}-BUILD-INFO.txt"
 
           echo "=== 产物 ==="
           ls -lh "$OUT"
@@ -362,7 +400,7 @@ jobs:
             - 机型：`${{ needs.prepare.outputs.devices }}`
             - 产物来自 `bin/targets/zte/zx279133/`
 
-            刷机前请核对 `sha256sums.txt`。
+            刷机前请核对 `<机型>-sha256sums.txt`。
           files: artifacts/*
           draft: false
           prerelease: false

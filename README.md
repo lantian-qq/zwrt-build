@@ -1,15 +1,30 @@
 # zwrt-build
 
-用 GitHub Actions 编译 [fxfall/ZWRT](https://github.com/fxfall/ZWRT) 固件（STAR SG350H / ZX279133），默认跟踪上游 `next` 分支。
+用 GitHub Actions 编译 [fxfall/ZWRT](https://github.com/fxfall/ZWRT) 固件（ZTE ZX279133 平台），默认跟踪上游 `next` 分支。
+
+当前机型：
+
+| 机型 | 上游机型名 | 说明 |
+|---|---|---|
+| STAR SG350H | `star_sg350h` | ZX279133 |
+| ZTE ZXHN G7615 V1 | `zte_g7615` | ZX279132，含电信 CT / 联通 CU / 移动版；Syzygy 双 UBI |
+| ZTE ZXSLC SR1010 | `zte_zxslc-sr1010` | ZX279133 路由器（非 Max 版；Max 版是 `zte_zxslc-sr1010-max`） |
 
 本仓库**不含源码**，只放工作流和配置；每次编译都从上游拉取指定提交，编完发布 Release。
 
 ## 目录
 
 ```
-.github/workflows/build.yml   编译流水线
-configs/star_sg350h.config    自定义构建选项（默认全部注释，不改变默认配置）
+.github/workflows/build.yml        编译流水线
+configs/star_sg350h.config         STAR SG350H 插件配置
+configs/zte_g7615.config           ZTE ZXHN G7615 V1 插件配置
+configs/zte_zxslc-sr1010.config    ZTE ZXSLC SR1010 插件配置
 ```
+
+三款机型的插件集合一致：ZTE IPTV、FlowProxy、zerotier、ttyd、ddns、zte-audit、zmesh。
+**所有机型都显式排除 `luci-app-lxc`**（写入 `# CONFIG_PACKAGE_luci-app-lxc is not set`），工作流在 `make defconfig` 后还会断言它没有被选上。
+
+> 旧的 `luci-app-zte-mesh` / `zte-meshd` 已在上游 2026-12-20 迁移为 `luci-app-zmesh` / `zmeshd`，配置已跟随新包名。
 
 ## 一、建仓库
 
@@ -23,15 +38,35 @@ configs/star_sg350h.config    自定义构建选项（默认全部注释，不�
 
 ## 二、触发编译
 
+### 手动触发
+
 Actions → 左侧 `Build ZWRT Firmware` → 右侧 **Run workflow**：
 
 | 输入 | 填什么 |
 |---|---|
 | `ref` | 留空 = 上游 `next` 分支（已包含 #90 的修复 `292fdf7e3e`）；也可填分支/tag/commit |
-| `devices` | 留空 = `star_sg350h`；多机型用空格分隔 |
+| `devices` | 留空 = `star_sg350h`；多机型用空格分隔，例如 `star_sg350h zte_g7615 zte_zxslc-sr1010` |
 | `force` | 同版本已构建过时，勾上才会重编 |
 
 **想锁定某个具体修复**，填 commit 短号即可，例如 `292fdf7e3e`。工作流会校验该提交存在，不存在会直接报错退出。
+
+### 定时任务按机型选择开启
+
+定时触发（每天 02:00 / 18:00 北京时间）不读手动输入，只读仓库变量 `SCHEDULE_DEVICES`：
+
+1. 仓库 **Settings → Secrets and variables → Actions → Variables → New repository variable**
+2. 变量名 `SCHEDULE_DEVICES`，值填这次要开启的机型（空格分隔）：
+
+| 变量值 | 定时构建的机型 |
+|---|---|
+| 不设置变量 | 仅 `star_sg350h`（保持原默认，不会自动全开） |
+| `star_sg350h` | 仅 `star_sg350h` |
+| `zte_g7615` | 仅 G7615 V1 |
+| `zte_zxslc-sr1010` | 仅 SR1010 |
+| `star_sg350h zte_g7615` | 两款一起编 |
+| `star_sg350h zte_g7615 zte_zxslc-sr1010` | 三款全编（并发上限 2，耗时翻倍） |
+
+3. Release 已存在时按机型核对产物：本次所选机型都已有产物才跳过；Release 存在但缺某款（例如后来才启用），会继续补编。
 
 ## 三、拿产物
 
@@ -40,17 +75,20 @@ Actions → 左侧 `Build ZWRT Firmware` → 右侧 **Run workflow**：
 1. **Release** 里自动出现 `zwrt-<短号>`，附件是固件
 2. **Actions → 本次运行 → Artifacts** 里也有一份（保留 90 天）
 
-产物包含：
+产物按机型生成，包含：
 
-- `*-star_sg350h-squashfs-sysupgrade.bin`（刷机用）
-- `sha256sums.txt`（校验）
-- `version.buildinfo`
-- `BUILD-INFO.txt`（本次编译的上游 commit、机型、时间）
+- `*-<机型>-squashfs-sysupgrade.bin`（刷机用，例如 `*-star_sg350h-squashfs-sysupgrade.bin`）
+- `*-<机型>-initramfs.itb`（内存引导用，有则包含）
+- `<机型>-sha256sums.txt`（校验）
+- `<机型>-version.buildinfo`
+- `<机型>-BUILD-INFO.txt`（本次编译的上游 commit、机型、时间）
 
-刷机前建议先核对：
+每款机型的校验文件、构建信息都带机型前缀，多机型一起编时不会互相覆盖。
+
+刷机前建议先核对（在产物目录执行）：
 
 ```sh
-sha256sum -c sha256sums.txt
+sha256sum -c star_sg350h-sha256sums.txt
 ```
 
 ## 四、耗时与额度
@@ -60,6 +98,7 @@ sha256sum -c sha256sums.txt
 | 首次编译 | 约 2.5–3.5 小时（要编工具链） |
 | 后续编译 | 命中 ccache 后通常 40–90 分钟 |
 | 定时任务 | 每天 02:00 / 18:00（北京时间）检查上游，**有新提交才编**，没更新直接跳过 |
+| 并发 | 多机型按 matrix 并行，`max-parallel: 2` |
 | 超时 | 单次上限 350 分钟 |
 
 ## 五、几个容易踩的坑
@@ -70,8 +109,11 @@ sha256sum -c sha256sums.txt
 **`ref` 填错会浪费一次运行**
 分支名/tag 直接用名字，commit 至少 7 位十六进制。填错会在 `prepare` 阶段 10 秒内失败，不会烧 3 小时，但保险起见先确认。
 
-**改配置只改 `configs/star_sg350h.config`**
-不要直接改 `build.yml` 里的 heredoc，两者分开是为了升级工作流时不丢你的配置。
+**改配置只改 `configs/<机型>.config`**
+每款机型一个文件，文件名必须等于上游机型名（`star_sg350h`、`zte_g7615`、`zte_zxslc-sr1010` 等）；不要直接改 `build.yml` 里的 heredoc，两者分开是为了升级工作流时不丢你的配置。
+
+**G7615 V1（`zte_g7615`）的上游要求要先满足**
+该机型是 Syzygy `prod-single-104` 双 UBI 布局，需要先刷 Syzygy U-Boot 才能直刷 `sysupgrade.bin`；TTL 内存引导步骤见上游 `docs/flashing/ttl-flash-g7615.md`。
 
 **内核级开关改不了**
 `CONFIG_PSTORE`、`CONFIG_DETECT_HUNG_TASK` 这类属于内核配置，位于上游 `target/linux/zte/config-7.3`，需要 fork 源码才能改。本工作流只处理顶层包配置。
