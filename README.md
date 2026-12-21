@@ -21,8 +21,24 @@ configs/zte_g7615.config           ZTE ZXHN G7615 V1 插件配置
 configs/zte_zxslc-sr1010.config    ZTE ZXSLC SR1010 插件配置
 ```
 
-三款机型的插件集合一致：ZTE IPTV、FlowProxy、zerotier、ttyd、ddns、zte-audit、zmesh。
+三款机型共同编入的插件（按上游 `docs/build-and-packages/packages-matrix.md`，平台支持即编入）：
+
+- ZTE IPTV：`luci-app-zte-iptv`、`zte-iptv-omcproxy`、`zte-iptv-msd`
+- `luci-app-flowproxy`、`luci-app-zerotier`、`luci-app-ttyd`、`luci-app-ddns`
+- `luci-app-zte-audit` + `zte-audit`、`luci-app-zmesh` + `zmeshd`
+- `luci-app-prism`、`luci-app-lumen`、`dae`、`mcfast`
+- `fwupdate` + `luci-app-fwupdate`、`luci-theme-aerowrt`
+
+机型差异：
+
+- **G7615 V1（`zte_g7615`）**额外编入 FTTR 下行套件：`zte-fttrd`、`luci-app-zte-fttr`、`zte-miniolt`
+- **SG350H、SR1010** 不支持 FTTR，不编入上述 FTTR 套件
+
+> 注：上游 `packages-matrix.md` 的 FTTR 默认装配表目前列出的是 G7615AV5 / G7615V2 等机型；本仓库按 G7615 V1 支持 FTTR 的硬件判断，手动在 `zte_g7615.config` 中编入。
+
 **所有机型都显式排除 `luci-app-lxc`**（写入 `# CONFIG_PACKAGE_luci-app-lxc is not set`），工作流在 `make defconfig` 后还会断言它没有被选上。
+
+上游按机型自动装配的组件（ZTE PON 套件、NPU SQM、CPUFreq、DSA 交换机驱动、SR1010 双槽固件管理等）由 `DEVICE_PACKAGES` / `target.mk` 自动选中，配置文件中不重复写。
 
 > 旧的 `luci-app-zte-mesh` / `zte-meshd` 已在上游 2026-12-20 迁移为 `luci-app-zmesh` / `zmeshd`，配置已跟随新包名。
 
