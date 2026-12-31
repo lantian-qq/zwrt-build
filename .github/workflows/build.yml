@@ -8,7 +8,7 @@ on:
   workflow_dispatch:
     inputs:
       ref:
-        description: '上游 ref：分支名 / tag / commit（留空=next）'
+        description: '上游 ref：分支名 / tag / commit（留空=master）'
         required: false
         default: ''
       devices:
@@ -49,7 +49,8 @@ concurrency:
 
 env:
   UPSTREAM: https://github.com/fxfall/ZWRT.git
-  DEFAULT_REF: next
+  # 上游 2026-12-31 起只保留 master 分支（原 next 分支已删除）
+  DEFAULT_REF: master
   # 手动触发留空时只编这个机型；定时任务由仓库变量 SCHEDULE_DEVICES 选择要开启的机型
   # 常用：star_sg350h（STAR SG350H）、zte_g7615（G7615 V1，含电信版 CT）、
   #       zte_zxslc-sr1010（ZXSLC SR1010）
