@@ -1,6 +1,6 @@
 # zwrt-build
 
-用 GitHub Actions 编译 [fxfall/ZWRT](https://github.com/fxfall/ZWRT) 固件（ZTE ZX279133 平台），默认跟踪上游 `next` 分支。
+用 GitHub Actions 编译 [fxfall/ZWRT](https://github.com/fxfall/ZWRT) 固件（ZTE ZX279133 平台），默认跟踪上游 `master` 分支。
 
 当前机型：
 
@@ -26,6 +26,7 @@ configs/zte_zxslc-sr1010.config    ZTE ZXSLC SR1010 插件配置
 - ZTE IPTV：`luci-app-zte-iptv`、`zte-iptv-omcproxy`、`zte-iptv-msd`
 - `luci-app-flowproxy`、`luci-app-ttyd`、`luci-app-ddns`
 - `luci-app-zte-audit` + `zte-audit`、`luci-app-zmesh` + `zmeshd`、`luci-app-zte-oc`
+- `luci-app-zte-ip6-mtu` + `zte-ip6-mtu`、`luci-app-zte-ops` + `zte-ops`（上游 `master` 新增）
 - `luci-app-prism`、`luci-app-lumen`、`dae`、`mcfast`
 - `fwupdate` + `luci-app-fwupdate`、`luci-theme-aerowrt`
 
@@ -44,6 +45,13 @@ configs/zte_zxslc-sr1010.config    ZTE ZXSLC SR1010 插件配置
 >
 > 上游 2026-12-24 新增 `luci-app-zte-oc`（NPU / CCI / NPPT 频率调节），2026-12-25 增加 ZX279132 支持；三款机型均已编入。
 > 上游 2026-12-25 新增可选包 `zte-loopd`（LAN 环路检测，安装即默认启用），默认未编入，需要时在对应 config 中取消注释。
+>
+> 2026-12-31 上游默认分支已从 `next` 切到 `master`（仅剩 `master` 分支，`next` 已删除），工作流默认 `ref` 与本文档均已改为 `master`。`master` 与旧 `next` 已分叉，旧 `next` 上的 #90 修复在 `master` 上对应 `889853d8`（内容相同）。
+>
+> `master` 相比旧 `next` 新增的可选包及本仓库处理：
+> - 三款机型均已编入：`luci-app-zte-ip6-mtu` + `zte-ip6-mtu`（IPv6 路径 MTU 探测）、`luci-app-zte-ops` + `zte-ops`（只读 NPU / 流量诊断）
+> - 默认未编入：`zte-iptv-epg-shanghai`（上海电信 EPG 列表与网页播放扩展，按需在对应 config 中取消注释）
+> - 不适用：`luci-app-sfp`（仅 G100 / G100-nowifi / SR7420 光口管理）；`nnp-ctl`（NNP 调试 CLI / NAT46、NAT64 同步守护进程，可按需编入）
 
 ## 一、建仓库
 
@@ -63,12 +71,12 @@ Actions → 左侧 `Build ZWRT Firmware` → 右侧 **Run workflow**：
 
 | 输入 | 填什么 |
 |---|---|
-| `ref` | 留空 = 上游 `next` 分支（已包含 #90 的修复 `292fdf7e3e`）；也可填分支/tag/commit |
+| `ref` | 留空 = 上游 `master` 分支（已包含 #90 的修复 `889853d8`）；也可填分支/tag/commit |
 | `devices` | 下拉选择主机型，默认 `star_sg350h`（含三款主力机型和其他上游机型） |
 | `extra_devices` | 可选，额外机型；允许多个，用空格或逗号分隔，与下拉所选叠加并去重 |
 | `force` | 同版本已构建过时，勾上才会重编 |
 
-**想锁定某个具体修复**，填 commit 短号即可，例如 `292fdf7e3e`。工作流会校验该提交存在，不存在会直接报错退出。
+**想锁定某个具体修复**，填 commit 短号即可，例如 `889853d8`。工作流会校验该提交存在，不存在会直接报错退出。
 
 > GitHub Actions 的 `workflow_dispatch` 下拉框不支持多选，所以多机型这样选：下拉选主机型（必选一款），在 `extra_devices` 输入框里填其余机型。只想编 G7615 和 SR1010 时，下拉选 `zte_g7615`，`extra_devices` 填 `zte_zxslc-sr1010`；三款全编则下拉选 `star_sg350h`，`extra_devices` 填 `zte_g7615 zte_zxslc-sr1010`。
 
@@ -142,7 +150,7 @@ sha256sum -c star_sg350h-sha256sums.txt
 
 ## 六、和崩溃问题的关系
 
-上游 `292fdf7e3e` 修的是 `zx279133_pon_hw_init()` 运行期整机挂死（[#90](https://github.com/fxfall/ZWRT/issues/90)）。
-`next` 分支已包含这个修复，用默认 `ref` 编出来的固件就带有它，刷入后可以观察 `/etc/boot-history.log` 里的重启记录有没有停止增长。
+上游 `master` 的 `889853d8`（等价于旧 `next` 的 `292fdf7e3e`，两者提交说明与改动一致）修的是 `zx279133_pon_hw_init()` 运行期整机挂死（[#90](https://github.com/fxfall/ZWRT/issues/90)）。
+`master` 分支已包含这个修复，用默认 `ref` 编出来的固件就带有它，刷入后可以观察 `/etc/boot-history.log` 里的重启记录有没有停止增长。
 
 如果刷了带修复的固件后仍按 2 小时节拍重启，那说明触发源不是 `hw_init`，需要继续查 IPTV DHCP renew 那条链路。
